@@ -1,0 +1,789 @@
+MANUSCRIPT DRAFT CONTROL BLOCK — REMOVE BEFORE SUBMISSION
+=========================================================
+
+Target style: IEEE/RSJ IROS, English, two-column conference format.
+Expected rendered length: approximately 6–8 IEEE two-column pages after
+conversion to the official LaTeX template, depending on figure sizes.
+
+IMPORTANT RESEARCH-INTEGRITY NOTICE:
+1. Every table or sentence marked "ILLUSTRATIVE PLACEHOLDER" contains synthetic,
+   non-empirical values created only to demonstrate the intended layout and
+   expected trend. These values are NOT experimental evidence and MUST NOT be
+   submitted, cited, or presented as measured results.
+2. Replace all placeholder numbers with outputs from archived evaluation logs.
+3. Replace all placeholder robot photographs with real experimental images.
+4. The framework diagram is a conceptual figure and may be used after technical
+   verification:
+   figures/go2_training_framework.svg
+   figures/go2_training_framework.png
+5. References are intentionally omitted in this draft at the user's request.
+   Citation placeholders and a formatted bibliography must be added before any
+   external circulation or submission.
+
+
+PACE-Leap: Phase-Aware Consistency Estimation for Robust
+Quadrupedal Gap Crossing under Degraded Depth Perception
+
+Author One, Author Two, and Author Three
+
+Affiliation: [University / Laboratory]
+Corresponding author: [Name and email]
+
+
+Abstract—Dynamic gap crossing requires a quadruped to extract terrain geometry
+within a short observation window and to coordinate takeoff, flight, and
+landing under strict timing constraints. A forward-facing depth camera provides
+the necessary preview of a gap, but impact-induced vibration, invalid stereo
+pixels, variable latency, and burst frame loss can corrupt the observation at
+the most critical moment. This paper presents PACE-Leap, a phase-aware
+multimodal belief estimation framework for robust visual gap crossing on a
+Unitree Go2. A privileged teacher is first trained with a local height map and
+full simulated state. A deployable student receives delayed depth, image-quality
+metadata, proprioception, and action history. Its recurrent state estimator
+predicts body velocity, vertical displacement, four-foot contact probability,
+locomotion phase, and the relative positions of the near and far gap edges. A
+phase-conditioned reliability gate then regulates the contribution of the
+current visual feature and a short-term terrain memory. During distillation,
+clean and temporally corrupted views of the same trajectory are processed in
+parallel, and consistency losses constrain their belief states and actions.
+Failure-state DAgger further exposes the student to states preceding early
+takeoff, edge collision, and unstable landing. The evaluation protocol covers
+gap-width generalization, temporally correlated visual degradation, dynamics
+randomization, runtime, and controlled real-robot frame loss. [ILLUSTRATIVE
+PLACEHOLDER—NOT AN EXPERIMENTAL RESULT: the intended result layout shows a
+success-rate increase from 31.5% to 79.1% under combined corruption while
+preserving clean-condition performance.] The proposed design provides a compact
+route toward robust, onboard gap-crossing control without reconstructing a
+dense global terrain map.
+
+Index Terms—Legged robots, perceptive locomotion, gap crossing, privileged
+distillation, state estimation, sensor degradation, sim-to-real transfer.
+
+
+I. INTRODUCTION
+
+Legged robots are increasingly expected to operate beyond flat laboratory
+floors. A representative challenge is crossing a trench or gap that cannot be
+traversed by quasi-static stepping. The robot must perceive two terrain
+discontinuities, accelerate into a suitable takeoff state, remain dynamically
+stable during flight, and recover contact after landing. Unlike continuous
+rough-terrain walking, a gap-crossing failure is often unrecoverable: an
+incorrect takeoff time can place the feet on the near edge, an underestimated
+gap width can lead to a fall, and an unstable landing can produce damaging body
+or joint impacts.
+
+Privileged teacher–student learning offers an attractive solution. In
+simulation, an oracle policy can observe a noise-free height scan, exact body
+velocity, contact forces, and other states that are unavailable on a physical
+robot. A visual student can then imitate the oracle using an onboard depth
+camera and proprioceptive sensors. This approach avoids the need to construct a
+global map and allows the final policy to run at the motor-control rate.
+However, it also transfers the burden of robustness to the student perception
+and memory system.
+
+A depth camera mounted on the head or trunk of a quadruped is not a perfectly
+synchronized sensor. The control policy may run at 50 Hz while new depth frames
+arrive at only 10 Hz. A single image is therefore reused for several control
+steps even under nominal conditions. During high-speed takeoff and landing, the
+camera can experience rapid pitch changes and impact acceleration. Stereo
+matching may return invalid regions, the image may shift because of mechanical
+vibration, and one or more frames may be repeated or dropped. Consequently, the
+policy can receive an old or partially corrupted view precisely when the
+distance to the gap is changing quickly.
+
+Ordinary image augmentation is useful but incomplete. Independently masking
+pixels at each time step does not reproduce the temporal structure of a camera
+fault. More importantly, neither image augmentation nor a conventional
+single-frame convolutional encoder explicitly distinguishes a reliable new
+frame from a stale repeated frame. A recurrent actor can implicitly learn some
+temporal filtering, but its hidden representation has no direct supervision to
+retain gap geometry or to represent the robot's takeoff and landing state.
+
+Predicting only contact or body height is also insufficient. These variables
+describe the robot but do not reveal the geometry ahead. If vision disappears
+before takeoff, proprioception can estimate how the robot has moved since the
+last valid frame, but it cannot infer a previously unseen gap. A robust
+controller therefore requires both a dynamic robot-state belief and a compact
+memory of task-relevant terrain geometry.
+
+This paper proposes PACE-Leap, a phase-aware consistency estimation framework
+for a single gap-crossing skill. The method retains a lightweight convolutional
+and recurrent architecture suitable for onboard execution. It augments the
+student with a multi-head estimator for velocity, vertical displacement, foot
+contacts, motion phase, and near/far gap-edge distances. A learned reliability
+gate uses these predictions together with frame age, invalid-pixel ratio, and
+frame-repetition indicators to fuse current vision with recurrent terrain
+memory. Training uses clean and corrupted views of the same sequence, allowing
+the clean branch to provide a stable target for the degraded branch without
+requiring a clean image at deployment.
+
+The intended contributions are:
+
+1) a phase-aware recurrent belief representation that combines deployable
+proprioception, explicit depth-quality metadata, and compact gap geometry for a
+high-dynamic leap task;
+
+2) a dual-view consistency distillation objective that regularizes both belief
+features and actions under temporally correlated depth degradation; and
+
+3) an evaluation and deployment protocol for controlled visual corruption on a
+physical Go2, including failure-mode statistics and real-time safety checks.
+
+The scope is deliberately limited to a single gap. The paper does not claim a
+general multi-obstacle controller, nor does it claim that proprioceptive state
+estimation can recover terrain that has never been observed.
+
+
+II. RELATED WORK
+
+A. Learning-Based Dynamic Locomotion
+
+Reinforcement learning has enabled quadrupeds to acquire highly dynamic
+behaviors such as running, jumping, climbing, and traversing discontinuous
+terrain. Massively parallel simulation makes it possible to expose a policy to
+a broad distribution of terrain and dynamics, while domain randomization
+reduces sensitivity to modeling errors. Recent parkour systems commonly
+separate training into a privileged stage and a deployable perceptive stage.
+The privileged controller demonstrates the required motor skill, while a
+student replaces inaccessible terrain or state observations with camera and
+proprioceptive inputs. PACE-Leap follows this teacher–student structure but
+focuses on failure of the student sensing channel rather than expanding the
+number of motor skills.
+
+B. Robust Exteroceptive Locomotion
+
+Depth sensing can fail because of reflective surfaces, low texture, occlusion,
+limited field of view, motion, and lighting. Robust perceptive locomotion
+methods have used recurrent belief encoders, attention, uncertainty estimates,
+or explicit mapping to integrate exteroception with proprioception. A common
+principle is that the controller should exploit vision when it is informative
+and degrade gracefully toward proprioceptive control when it is not. For gap
+crossing, graceful degradation is possible only after the gap has been
+observed. This motivates the proposed near/far edge memory and the explicit use
+of image age.
+
+C. Proprioceptive State Estimation
+
+Learned state estimators infer body velocity, latent dynamics, contact, or
+terrain context from a short proprioceptive history. Such auxiliary tasks can
+improve a policy's internal representation and remove dependence on external
+motion capture. Nevertheless, direct concatenation of heterogeneous targets
+under a single mean-square loss is undesirable: contact is a probabilistic
+classification task, phase is categorical, and velocity and height are
+continuous regression targets. PACE-Leap uses separate decoder heads and losses
+while retaining a shared recurrent representation.
+
+D. Robust Distillation and Data Aggregation
+
+Behavior cloning on successful teacher trajectories provides a stable
+initialization but suffers from covariate shift. Small student errors can lead
+to states that do not appear in the demonstration set. Data aggregation
+addresses the problem by executing the student and querying the teacher on
+student-visited states. In this work, DAgger is applied after offline
+distillation and prioritizes short windows preceding a failure or an uncertain
+transition. Dual-view consistency is complementary: it encourages two sensor
+realizations of the same underlying state to induce similar beliefs and
+actions.
+
+[REFERENCES AND IN-TEXT CITATIONS ARE INTENTIONALLY OMITTED IN THIS DRAFT.]
+
+
+III. PROBLEM FORMULATION
+
+A. Gap-Crossing Task
+
+Let the gap be bounded by a near edge x_n and a far edge x_f in a local track
+frame, with width w_g = x_f - x_n. The robot base position along the track is
+x_b. We define two task-relative geometric variables
+
+                  d_n = x_n - x_b,                         (1)
+                  d_f = x_f - x_b.                         (2)
+
+Positive values are ahead of the base. Compared with predicting only w_g,
+(d_n,d_f) directly encode when to initiate takeoff and how far the landing
+surface lies.
+
+An episode is successful if the base moves beyond the far edge by a prescribed
+margin, at least one foot re-establishes contact, roll and pitch remain within
+safety limits, and the robot stays stable for K consecutive control steps.
+Failure modes are divided into near-edge strike, gap fall, far-edge collision,
+body collision, unstable landing, and safety termination. This decomposition
+is used in addition to total success rate.
+
+B. Teacher and Student Observations
+
+The privileged teacher observes
+
+  o_t^T = [v_t, omega_t, g_t, c_t, q_t, qdot_t, a_(t-1), H_t],       (3)
+
+where v_t is base linear velocity, omega_t is angular velocity, g_t is
+projected gravity, c_t is the command, q_t and qdot_t are joint position and
+velocity, a_(t-1) is the previous action, and H_t is a local height scan. The
+teacher produces a 12-dimensional joint-position residual a_t^T.
+
+The deployable student receives
+
+  o_t^S = [p_t, D_t~, r_t],                                         (4)
+
+where p_t contains angular velocity, projected gravity, joint states, previous
+action, IMU acceleration, and estimated joint torque. D_t~ is a delayed and
+possibly corrupted depth image. The quality vector is
+
+  r_t = [Delta_t, rho_invalid, I_repeat, n_drop, rho_change],        (5)
+
+where Delta_t is the measured frame age, rho_invalid is the invalid-pixel
+ratio, I_repeat indicates reuse of a previous frame, n_drop is the consecutive
+drop count, and rho_change optionally describes the fraction of pixels that
+changed since the last valid frame.
+
+C. Temporally Correlated Depth Degradation
+
+Let D_t be a valid depth frame and C be a stochastic corruption process:
+
+             D_t~ = C(D_(t-delta_t); xi_t).                         (6)
+
+Unlike independent image noise, xi_t follows a Markov process. A drop event can
+persist for several camera periods; a spatial jitter event decays over
+successive frames; and latency is resampled at a lower rate than the control
+loop. This process better represents sensor faults observed during impact and
+vibration. Its distribution is calibrated from time-stamped real-camera logs
+collected while the robot walks and trots on flat ground.
+
+D. Objective
+
+The policy must maximize full-episode gap-crossing success over randomized gap
+width, initial state, dynamics, and sensor degradation while satisfying joint
+and runtime constraints. At deployment it may use only onboard measurements,
+the current network state, and past valid depth observations.
+
+
+IV. METHOD
+
+[FIGURE 1 HERE — USE: figures/go2_training_framework.svg]
+
+Fig. 1. Overview of PACE-Leap. A frozen privileged teacher supplies action and
+state supervision. Clean and temporally degraded depth sequences share a
+student encoder. A multi-task estimator and a phase-aware reliability gate
+form a recurrent belief used by the actor. Only the green deployable branch is
+executed on the robot.
+
+A. Privileged Teacher and Baseline Student
+
+The teacher is trained using proximal policy optimization on randomized gap
+tracks. Its height scan covers the near edge, the gap interior, and the landing
+surface. The existing teacher checkpoint is admitted only after evaluation on
+fixed nominal and randomized test sets. Preliminary project records report
+100% nominal success over 1,000 episodes and 94.35% randomized success over
+2,000 episodes; these values should be re-linked to archived logs in the final
+paper.
+
+The baseline student replaces the height-map encoder with a three-layer depth
+CNN. For a 48 x 64 input, the convolutional channels are [16, 32, 32], followed
+by a 128-unit fully connected layer and a 32-dimensional visual latent. The
+student actor contains a 256-unit recurrent memory and an MLP action head. A
+separate recurrent estimator predicts linear velocity from proprioception.
+Offline L1 action distillation initializes the student on complete successful
+teacher trajectories.
+
+B. Multi-Task Dynamic State Estimator
+
+At control time t, the estimator encodes a history of proprioceptive
+measurements:
+
+                   e_t = GRU_s(p_t, e_(t-1)).                       (7)
+
+Separate heads decode
+
+  v_t^ = f_v(e_t),       Delta_h_t^ = f_h(e_t),
+  c_t^ = sigmoid(f_c(e_t)),    phi_t^ = softmax(f_phi(e_t)),        (8)
+
+where Delta_h is vertical displacement from the takeoff-platform plane, c_t^
+contains four foot-contact probabilities, and phi_t^ is a five-class motion
+phase: approach, takeoff, flight, landing, or recovery.
+
+Vertical displacement is used instead of absolute center-of-mass height. The
+latter is not directly available on the physical robot and varies with mass
+distribution. During a gap traversal, “height above the terrain directly below
+the base” is also ill-defined. The relative quantity Delta_h is short-horizon,
+task-relevant, and resettable when stable contact is re-established.
+
+Continuous targets use normalized Huber losses. Foot contacts use weighted
+binary cross entropy, with labels generated from filtered normal contact force.
+Motion phase uses cross entropy. Independent heads prevent contact and phase
+errors from being hidden by the scale of continuous regression targets.
+
+C. Compact Gap Geometry Memory
+
+The student must remember terrain as well as robot state. A gap head predicts
+
+                   g_t^ = [d_n^, d_f^] = f_g(b_t),                  (9)
+
+from the fused recurrent belief b_t introduced below. During training, ground
+truth edge positions are calculated from the terrain generator and robot base
+state. The input distribution randomizes the starting position, initial
+velocity, gap width, and latency. This prevents the network from solving the
+task by memorizing elapsed time from episode reset.
+
+The two-scalar representation is intentionally compact. Reconstructing a dense
+height map would add a large decoder and penalize terrain regions irrelevant to
+a single gap. The edge representation directly supports takeoff timing and
+landing-distance estimation.
+
+D. Phase-Aware Reliability Gating
+
+The depth encoder produces z_t^vis. A predictor propagates the previous belief
+to a visual-memory feature z_t^mem. The reliability coefficient is
+
+        alpha_t = sigmoid(f_alpha(r_t, phi_t^, v_t^, Delta_h_t^)). (10)
+
+The fused feature is
+
+        z_t^fuse = alpha_t z_t^vis + (1-alpha_t) z_t^mem.          (11)
+
+Finally,
+
+        b_t = GRU_b([z_t^fuse, e_t, r_t], b_(t-1)),                (12)
+        a_t^S = pi_S(b_t).                                        (13)
+
+The gate is scalar in the minimum implementation, which simplifies
+interpretation and reduces overfitting. A vector gate can be evaluated as an
+ablation if time permits. During approach, a recent valid frame should yield a
+high alpha_t. When the image is stale or invalid, the controller relies on
+memory propagated by estimated motion. During flight and landing, current
+depth can be heavily distorted by attitude change and impact, so the dynamic
+state and contact estimates become more important.
+
+The gate does not create information. If all frames are lost before the gap is
+ever visible, z_t^mem contains no valid gap geometry and the policy is expected
+to fail safely rather than hallucinate a traversable surface.
+
+E. Dual-View Consistency Distillation
+
+For each training sequence, a clean or lightly corrupted depth stream D^c and
+a strongly degraded stream D^n are created from the same underlying simulated
+states. Both streams share student weights but maintain separate recurrent
+states. The teacher action is applied as the common target:
+
+  L_act = ||a_t^(S,c)-a_t^T||_1 + ||a_t^(S,n)-a_t^T||_1.          (14)
+
+The degraded belief is aligned with a stop-gradient clean belief:
+
+  L_bel = ||b_t^n - sg(b_t^c)||_2^2,                              (15)
+
+and the actions are regularized by
+
+  L_con = ||a_t^(S,n) - sg(a_t^(S,c))||_1.                        (16)
+
+The stop-gradient operator sg(.) makes the clean branch a stable reference.
+Consistency is applied only when the clean branch itself is valid and aligned
+with the same trajectory state. This prevents an incorrect or stale clean
+target from dominating the degraded branch.
+
+F. Overall Loss
+
+The student objective is
+
+  L = lambda_a L_act + lambda_v L_vel + lambda_h L_height
+    + lambda_c L_contact + lambda_p L_phase + lambda_g L_gap
+    + lambda_b L_bel + lambda_con L_con.                           (17)
+
+A provisional normalized weighting is
+
+  [lambda_a, lambda_v, lambda_h, lambda_c, lambda_p,
+   lambda_g, lambda_b, lambda_con]
+  = [1.0, 0.2, 0.1, 0.1, 0.1, 0.2, 0.1, 0.2].
+
+These are starting values, not final hyperparameters. The final paper should
+report gradient magnitudes or a principled selection procedure and should not
+choose weights using the held-out test set.
+
+G. Failure-State DAgger
+
+Successful teacher demonstrations contain little information about recovery
+from student errors. After offline pretraining, the student is executed under
+sensor corruption. The teacher labels states visited by the student, while a
+failure-aware sampler retains windows around:
+
+1) premature or delayed takeoff;
+2) near-edge foot strike;
+3) far-edge collision;
+4) first landing contact; and
+5) unstable post-landing recovery.
+
+To avoid a dataset dominated by normal running, samples within a short temporal
+window before each failure receive higher replay probability. DAgger is stopped
+when held-out performance no longer improves or when the added states become
+dominated by unrecoverable situations.
+
+H. Deployment
+
+Depth encoding runs when a new camera frame arrives. Each embedding is
+published with a source timestamp, sequence number, and invalid-pixel ratio.
+The 50 Hz control process reuses the latest embedding but updates frame age at
+every control step. A watchdog enters a damped safe mode when LowState or visual
+data exceeds a validated age threshold. The recurrent state is reset after
+startup, emergency stop, fall detection, and recovery. Joint targets are
+clipped before torque-aware limiting, and rate limiting prevents a single
+network outlier from generating a large command discontinuity.
+
+
+V. EXPERIMENTAL DESIGN AND DRAFT RESULT LAYOUT
+
+All numerical values in Sec. V, except the explicitly identified preliminary
+teacher admission figures, are ILLUSTRATIVE PLACEHOLDERS and must be replaced
+with measurements.
+
+A. Simulation and Training Setup
+
+The Go2 is simulated in Isaac Gym with a 50 Hz policy and 10 Hz depth camera.
+Depth images are cropped and resized to 48 x 64. Gap width is sampled from
+0.30–0.70 m for training, with 0.70–0.80 m reserved as a boundary test when the
+teacher remains capable. Randomization includes base mass, center-of-mass
+offset, friction, motor strength, initial pose and velocity, camera extrinsics,
+actuation latency, and proprioceptive noise. The final randomization ranges
+must be calibrated or justified rather than inherited uncritically from the
+baseline configuration.
+
+The extended draft dataset contains successful teacher trajectories and DAgger
+trajectories with action, privileged observation, contact force, relative
+height, edge distances, phase label, and camera timing metadata. Complete
+episodes are separated by trajectory before constructing train, validation,
+and test splits to prevent adjacent frames from leaking across splits.
+
+TABLE I
+ILLUSTRATIVE PLACEHOLDER TRAINING CONFIGURATION — NOT MEASURED
+
+Parameter                              Value
+---------------------------------------------------------------
+Policy / camera frequency              50 Hz / 10 Hz
+Depth input                            1 x 48 x 64
+Visual latent                          32
+State / belief GRU hidden size         256 / 256
+Action dimension                       12
+Training gap width                     0.30–0.70 m
+Training successful trajectories       3,200
+Failure-state DAgger trajectories      800
+Sequence length                        32 control steps
+Optimizer / learning rate              AdamW / 3e-4
+Training seeds                         5
+Evaluation episodes per condition      500
+---------------------------------------------------------------
+
+TABLE II
+ILLUSTRATIVE TEMPORAL DEPTH-CORRUPTION DISTRIBUTION
+
+Corruption                             Draft range
+---------------------------------------------------------------
+Frame age                              80–180 ms
+Burst frame loss                       1–3 camera frames
+Invalid-pixel ratio                    0–40%
+Missing rectangular blocks             0–4 per frame
+Horizontal / vertical image shift      -4 to 4 pixels
+In-plane image rotation                -2 to 2 deg
+Far-depth Gaussian noise               0–0.08 m
+Latency resampling period              2–5 s
+---------------------------------------------------------------
+
+[FIGURE 2 PLACEHOLDER — TO BE GENERATED FROM REAL/SIM LOGS]
+Fig. 2. A synchronized sequence of clean depth, corrupted depth, invalid-pixel
+mask, frame age, and robot phase. The final figure should show at least one
+burst-loss event spanning takeoff and should be generated from archived data,
+not manually painted.
+
+B. Baselines
+
+We define the following comparisons:
+
+B0, Clean-BC: the original recurrent student trained primarily with nominal
+depth and L1 teacher-action distillation.
+
+B1, Corruption-Aug: B0 trained with the same temporal corruption distribution
+as PACE-Leap but without new state heads, reliability gate, or consistency.
+
+B2, State-Aux: B1 with velocity, vertical displacement, contact, and phase
+auxiliary heads, but without explicit gap geometry or visual gating.
+
+B3, State+Gap: B2 with near/far gap-edge prediction.
+
+B4, Reliability-Gated: B3 with frame-quality inputs and reliability gating.
+
+PACE-Leap: B4 with clean–degraded belief/action consistency and failure-state
+DAgger.
+
+Each policy is trained with the same teacher, terrain distribution, sequence
+budget, and random seeds. Model selection uses validation success averaged
+over nominal and corrupted conditions. The test terrains and corruption seeds
+remain fixed and hidden during tuning.
+
+C. Metrics
+
+The main metric is complete gap-crossing success. We additionally report
+near-edge strike, gap fall, far-edge collision, unstable landing, and safety
+termination. Estimation quality is measured by velocity and height RMSE,
+contact F1, phase accuracy, phase confusion, and near/far edge MAE. Runtime is
+reported using mean, P95, and P99 latency. Success proportions should include
+Wilson or bootstrap confidence intervals.
+
+D. Robustness to Visual Corruption
+
+TABLE III
+ILLUSTRATIVE PLACEHOLDER SIMULATION SUCCESS RATE (%) — NOT EXPERIMENTAL DATA
+
+Method             Clean   100-ms   200-ms   300-ms   30% Pixel   Combined
+                           Drop     Drop     Drop     Missing
+---------------------------------------------------------------------------
+B0 Clean-BC         93.8     76.4     48.7     22.1       69.2       31.5
+B1 Corruption-Aug   92.7     84.1     65.8     42.9       82.5       55.4
+B2 State-Aux        93.1     86.8     72.4     52.7       85.9       63.7
+B3 State+Gap        93.5     88.9     78.2     61.4       88.0       70.6
+B4 Reliability     93.6     90.3     81.5     66.8       89.8       75.0
+PACE-Leap           94.0     91.2     84.6     70.3       91.5       79.1
+---------------------------------------------------------------------------
+
+[ILLUSTRATIVE PLACEHOLDER INTERPRETATION.] The example layout in Table III is
+constructed to show the expected scientific comparison. Plain corruption
+augmentation should recover part of the degradation loss. State auxiliary
+tasks should add a further gain, particularly during takeoff and landing.
+Explicit gap memory should matter more for burst loss than for scattered pixel
+holes. Reliability gating and consistency should provide complementary gains.
+The clean success rate should remain statistically indistinguishable from the
+baseline; otherwise robustness may have been obtained by making the policy
+overly conservative.
+
+The final analysis must not merely report the largest number. It should examine
+whether a 100-ms drop overlaps approach, takeoff, flight, or landing. The method
+is expected to help most after at least one valid frame has observed both gap
+edges. Performance under pre-observation blindness should be reported
+separately as a known failure regime.
+
+E. Gap-Width Generalization
+
+TABLE IV
+ILLUSTRATIVE PLACEHOLDER SUCCESS BY GAP WIDTH UNDER COMBINED CORRUPTION (%)
+
+Gap width (m)        B0 Clean-BC    B1 Corruption-Aug    PACE-Leap
+---------------------------------------------------------------------------
+[0.30, 0.40)              72.0              86.4              95.2
+[0.40, 0.50)              44.8              69.6              87.6
+[0.50, 0.60)              27.6              51.2              78.8
+[0.60, 0.70]              16.4              36.8              66.0
+[0.70, 0.80] OOD           7.2              21.6              45.2
+---------------------------------------------------------------------------
+
+[ILLUSTRATIVE PLACEHOLDER INTERPRETATION.] The intended trend is a monotonic
+decline as gap width approaches the teacher's physical capability. PACE-Leap
+should not be described as solving widths beyond the teacher's competence.
+Failure videos and edge-distance error should be inspected to determine whether
+wide-gap failures result from perception, inadequate takeoff velocity, or
+actuator limits.
+
+F. State Estimation and Phase Recognition
+
+TABLE V
+ILLUSTRATIVE PLACEHOLDER ESTIMATION PERFORMANCE — NOT EXPERIMENTAL DATA
+
+Quantity                              Nominal        Combined corruption
+---------------------------------------------------------------------------
+Linear velocity RMSE (m/s)              0.09               0.13
+Vertical displacement RMSE (m)          0.018              0.031
+Four-foot contact macro F1              0.96               0.91
+Motion-phase accuracy (%)               94.8               89.7
+Near-edge distance MAE (m)              0.035              0.061
+Far-edge distance MAE (m)               0.046              0.083
+---------------------------------------------------------------------------
+
+The final paper should include a phase confusion matrix. Confusing approach
+with takeoff may change action timing, while confusing recovery with landing is
+less critical after stable contact. Contact metrics should be reported per foot
+and by phase because a high aggregate F1 can be dominated by stance samples.
+
+G. Ablation Study
+
+TABLE VI
+ILLUSTRATIVE PLACEHOLDER ABLATION UNDER COMBINED CORRUPTION
+
+Variant                                  Success (%)    Gap fall (%) 
+---------------------------------------------------------------------------
+Full PACE-Leap                              79.1             9.4
+w/o dynamic-state auxiliary heads          70.4            13.7
+w/o gap-edge prediction                    65.8            18.9
+w/o reliability gate                       72.1            14.5
+w/o belief/action consistency               74.3            12.8
+i.i.d. corruption instead of burst model   71.7            15.2
+w/o failure-state DAgger                    73.5            13.4
+---------------------------------------------------------------------------
+
+[ILLUSTRATIVE PLACEHOLDER INTERPRETATION.] The example ablation assigns the
+largest decrease to removal of gap memory, supporting the central claim that
+robot-state estimation alone cannot replace exteroceptive geometry. Replacing
+temporally correlated corruption with independent noise also reduces
+performance, which would justify the proposed sensor model. These conclusions
+must be accepted only if reproduced by real measurements.
+
+[FIGURE 3 PLACEHOLDER — PLOT FROM FINAL LOGS]
+Fig. 3. Full-track success versus burst frame-loss duration. Show mean and 95%
+confidence interval over five seeds for B0, B1, B2, and PACE-Leap. Do not plot
+the illustrative numbers as measured data.
+
+H. Interpretable Temporal Analysis
+
+A representative test episode should plot frame age, alpha_t, estimated phase,
+contact probabilities, Delta_h, d_n, d_f, and selected joint commands on a
+shared time axis. The expected behavior is:
+
+1) alpha_t is high while a recent valid image observes both edges;
+2) alpha_t falls during a burst-loss event;
+3) d_n^ and d_f^ continue to evolve according to recurrent memory and estimated
+   forward motion;
+4) the phase changes from takeoff to flight as all contact probabilities fall;
+5) the gate remains conservative through the landing impact; and
+6) visual influence recovers after a new stable frame arrives.
+
+The final figure should include both a successful PACE-Leap episode and a
+baseline failure under the identical terrain and corruption sequence.
+
+I. Sim-to-Real Protocol
+
+Before gap experiments, the policy is tested through four safety gates:
+
+1) replay of recorded ROS messages without publishing motor commands;
+2) dry-run timing and watchdog validation;
+3) suspended-robot actuation with bounded joint targets; and
+4) tethered flat-ground running and commanded stopping.
+
+Gap tests begin with a soft trench and 0.30–0.40 m width. Width increases only
+after repeated success. Controlled corruption is injected in software so that
+different policies receive the same frame-hold, dropout, or block-mask pattern.
+Natural vibration is logged but is not the sole source of degradation because
+it is difficult to reproduce.
+
+[FIGURE 4 PLACEHOLDER — REAL PHOTOGRAPHS REQUIRED]
+Fig. 4. Real Go2 sequence: approach, takeoff, flight, landing, and recovery.
+Overlay the actual gap width and the injected visual condition. This figure
+must be replaced by real images extracted from synchronized experiment video.
+
+TABLE VII
+ILLUSTRATIVE PLACEHOLDER REAL-ROBOT TRIALS — NOT PERFORMED
+
+Method           Normal depth     100-ms drop     200-ms drop     Block loss
+---------------------------------------------------------------------------
+B0 Clean-BC          8/10              5/10            2/10          5/10
+B1 Corr.-Aug         8/10              7/10            5/10          7/10
+PACE-Leap            9/10              9/10            8/10          9/10
+---------------------------------------------------------------------------
+
+[ILLUSTRATIVE PLACEHOLDER INTERPRETATION.] Trial counts in Table VII are a
+layout example only. The final table must give exact attempts, successes,
+failure type, gap width, and safety interventions. Failed runs must not be
+discarded because of an unattractive video. If the number of real trials is
+small, confidence intervals and qualitative limitations should be stated
+explicitly.
+
+J. Runtime
+
+TABLE VIII
+ILLUSTRATIVE PLACEHOLDER ONBOARD TIMING (ms) — NOT MEASURED
+
+Component                       Mean        P95        P99
+---------------------------------------------------------------------------
+Depth preprocessing              1.8         2.5        3.1
+Depth CNN                        4.1         5.3        6.0
+Estimator + belief GRU           1.2         1.6        1.9
+Actor and safety filtering       0.8         1.1        1.4
+End-to-end policy update         8.6        11.2       13.0
+---------------------------------------------------------------------------
+
+The final system must remain below the 20-ms budget for a 50 Hz loop at P99,
+not only on average. Camera age and message delay must be measured separately
+from neural inference. Runtime should be evaluated on the actual onboard
+computer, with the same ROS processes and logging configuration used during
+gap tests.
+
+
+VI. DISCUSSION
+
+A. What the Estimator Can and Cannot Recover
+
+The estimator contributes in two ways. First, contact, velocity, and vertical
+displacement provide a structured summary of robot dynamics during takeoff,
+flight, and landing. Second, the gap head maintains task geometry after a valid
+visual observation. These roles should not be conflated. Proprioception alone
+cannot infer the width of an unseen gap. PACE-Leap therefore improves temporary
+degradation after observation but cannot guarantee safe traversal under
+arbitrary blindness.
+
+B. Why Phase Awareness Matters
+
+The sensor value changes over a leap. Before takeoff, visual geometry is
+essential. Once airborne, the gap cannot be avoided through a new foothold
+choice, and aggressive reaction to a vibration-corrupted frame may be harmful.
+At landing, contacts and vertical motion dominate short-term stabilization.
+Phase-aware gating encodes this asymmetry while remaining learned rather than
+using a hand-coded switching controller.
+
+C. Sim-to-Real Limitations
+
+The simulator provides exact contact force and edge position, whereas the robot
+provides noisy foot-force and torque estimates. Camera vibration is coupled to
+the mechanical mount, body acceleration, exposure, and the internal stereo
+algorithm; pixel masks and image warps are only approximations. Real-camera
+logging and controlled software faults narrow but do not close this gap.
+
+Another limitation is the use of successful teacher trajectories for initial
+distillation. These data underrepresent states caused by perception error.
+Failure-state DAgger reduces the mismatch, but states beyond the teacher's
+recoverable region remain unsafe. Hardware results should therefore use a
+tether, soft trench, conservative progression of gap width, and transparent
+reporting of safety interventions.
+
+D. Scope and Generalization
+
+The edge-based terrain representation is intentionally specialized. It may
+generalize to gaps of different width and camera degradation, but it does not
+represent stairs, hurdles, or stepping stones. Extension to multiple obstacles
+would require a richer terrain latent and a separate study of skill
+transitions. The present narrow scope enables a complete analysis and physical
+deployment within a limited development period.
+
+
+VII. CONCLUSION
+
+This paper presented PACE-Leap, a phase-aware multimodal belief framework for
+quadrupedal gap crossing under degraded depth perception. The method augments a
+privileged teacher–student pipeline with deployable estimates of velocity,
+vertical displacement, contact probability, leap phase, and near/far gap-edge
+distance. A reliability gate combines current visual features with recurrent
+terrain memory, while clean–degraded consistency distillation and failure-state
+DAgger improve robustness to temporally correlated sensor faults. The proposed
+evaluation separates complete task success, failure type, estimator quality,
+gap-width generalization, and runtime. [FINAL RESULT SENTENCE TO BE WRITTEN
+ONLY AFTER REAL EXPERIMENTS.] Future work will extend the compact gap
+representation to multiple discontinuous obstacles and incorporate calibrated
+uncertainty into the safety controller.
+
+
+ACKNOWLEDGMENT
+
+[Insert funding, laboratory, supervisor, and hardware-support acknowledgments.]
+
+
+REFERENCES
+
+[Temporarily omitted. Add all in-text citations and an IEEE-formatted reference
+list before external circulation or submission.]
+
+
+END-OF-DRAFT REPLACEMENT CHECKLIST
+==================================
+
+[ ] Replace every occurrence of "ILLUSTRATIVE PLACEHOLDER".
+[ ] Link every reported number to a versioned JSON/CSV evaluation artifact.
+[ ] Add author names, affiliations, and corresponding-author information.
+[ ] Add citations throughout Secs. I–II and for all borrowed methods.
+[ ] Export Fig. 1 as vector PDF for the IEEE LaTeX template.
+[ ] Generate Figs. 2–3 directly from archived logs.
+[ ] Replace Fig. 4 with synchronized real Go2 photographs.
+[ ] Add training hardware, onboard computer, camera model, and exact timing.
+[ ] Report random seeds, confidence intervals, and trial counts.
+[ ] Report all real-robot failures and safety interventions.
+[ ] Verify that the final PDF uses the official IROS template and page limit.
